@@ -46,17 +46,19 @@ class Item {
 
 class Season {
   Season(Json json)
-      : name = json['name'] as String,
+      : number = json['number'] as int,
+        name = json['name'] as String,
         episodes = json['episodes'] as int,
         date = json['date'] as String;
   final String name, date;
-  final int episodes;
+  final int number, episodes;
 }
 
 /// What a title's own page adds to its listing.
 class Info {
   Info(Json json)
       : item = Item(json['item'] as Json),
+        imdb = json['imdb'] as String?,
         tagline = json['tagline'] as String,
         overview = json['overview'] as String,
         runtime = json['runtime'] as int,
@@ -71,7 +73,7 @@ class Info {
   final int runtime, episodes;
   final List<Season> seasons;
   final List<String> makers, cast, shots;
-  final String? backdrop;
+  final String? imdb, backdrop;
 
   /// How long it is: minutes for a movie, seasons and episodes for a series.
   String get length {
@@ -84,6 +86,31 @@ class Info {
     if (runtime == 0) return '';
     return runtime < 60 ? '${runtime}m' : '${runtime ~/ 60}h ${runtime % 60}m';
   }
+}
+
+/// One of the torrents there are for a title.
+class Offer {
+  Offer(Json json)
+      : hash = json['hash'] as String,
+        title = json['title'] as String,
+        filename = json['filename'] as String?,
+        file = json['file'] as int?,
+        quality = json['quality'] as String,
+        seeders = json['seeders'] as int?,
+        size = json['size'] as int?,
+        magnet = json['magnet'] as String;
+  final String hash, title, quality, magnet;
+  final String? filename;
+
+  /// The wanted video's place among the torrent's files, and its size.
+  final int? file, size;
+  final int? seeders;
+
+  String get details => [
+        quality,
+        if (seeders != null) count(seeders!, 'seeder'),
+        if (size != null) formatSize(size!),
+      ].where((s) => s.isNotEmpty).join(' · ');
 }
 
 class VideoFile {
@@ -215,11 +242,24 @@ class AppModel extends ChangeNotifier {
   /// The selected title's torrent, if it has one.
   int? torrent;
 
-  /// The magnet link pasted for each title, by its key.
+  /// The magnet link chosen for each title, by its key.
   final _magnets = <String, String>{};
 
   /// Which torrent each title's magnet became, by info hash.
   final _torrents = <String, String>{};
+
+  /// What each title's magnet was chosen for, by its key: the video's place in the torrent, and
+  /// a series' season and episode.
+  final _picks = <String, Json>{};
+
+  /// The torrents there are for the selected title, or its chosen episode; null until listed.
+  List<Offer>? offers;
+  String offersNote = '';
+  bool offersFailed = false;
+  int? season;
+  int episode = 1;
+  int _listing = 0;
+
   String note = '';
   String message = '';
   Transfer? _selectedTransfer;
@@ -268,6 +308,7 @@ class AppModel extends ChangeNotifier {
       sections = [for (final s in saved?['sections'] as List? ?? []) Section(s as Json)];
       _magnets.addAll((saved?['magnets'] as Map? ?? {}).cast<String, String>());
       _torrents.addAll((saved?['torrents'] as Map? ?? {}).cast<String, String>());
+      _picks.addAll((saved?['picks'] as Map? ?? {}).cast<String, Json>());
       later = [for (final r in saved?['later'] as List? ?? []) Item(r as Json)];
     } catch (error) {
       status = 'Settings could not be read: $error';
@@ -284,6 +325,7 @@ class AppModel extends ChangeNotifier {
           'sections': [for (final s in sections) s.toJson()],
           'magnets': _magnets,
           'torrents': _torrents,
+          'picks': _picks,
           'later': [for (final r in later) r.toJson()],
         },
       });
@@ -434,10 +476,17 @@ class AppModel extends ChangeNotifier {
     note = message = '';
     _selectedTransfer = null;
     busy = false;
+    _listing++;
+    offers = null;
+    offersFailed = false;
+    offersNote = 'Looking for magnets…';
+    season = null;
+    episode = 1;
     notifyListeners();
     unawaited(_findTorrent(item));
     if (hasKey == false) {
       note = _noKey;
+      offersNote = '';
       notifyListeners();
       return;
     }
@@ -447,9 +496,12 @@ class AppModel extends ChangeNotifier {
       _refreshLater([loaded.item]);
       if (selected?.key != item.key) return;
       info = loaded;
+      _chooseFirstEpisode(loaded);
+      unawaited(findOffers());
     } catch (error) {
       if (selected?.key != item.key) return;
       note = 'The description could not be loaded: $error';
+      offersNote = 'Magnets cannot be listed without the description.';
     }
     notifyListeners();
   }
@@ -475,27 +527,86 @@ class AppModel extends ChangeNotifier {
 
   // Magnet links
 
-  /// The link pasted for the selected title.
+  /// The seasons of the selected series that have episodes.
+  List<Season> get seasons => [for (final s in info?.seasons ?? <Season>[]) if (s.episodes > 0) s];
+
+  /// A series opens at the episode last chosen, otherwise at its start; specials come last.
+  void _chooseFirstEpisode(Info loaded) {
+    if (loaded.item.kind != 'tv' || seasons.isEmpty) return;
+    final pick = _picks[loaded.item.key];
+    final before = seasons.where((s) => s.number == pick?['season']).firstOrNull;
+    final first = before ?? seasons.where((s) => s.number > 0).firstOrNull ?? seasons.first;
+    season = first.number;
+    final last = pick?['episode'] as int? ?? 1;
+    episode = before != null && last <= first.episodes ? last : 1;
+  }
+
+  void chooseSeason(int number) {
+    season = number;
+    episode = 1;
+    findOffers();
+  }
+
+  void chooseEpisode(int number) {
+    episode = number;
+    findOffers();
+  }
+
+  /// Lists the torrents for the selected movie, or for the chosen episode of a series.
+  Future<void> findOffers() async {
+    final loaded = info;
+    if (loaded == null) return;
+    final request = ++_listing;
+    final series = loaded.item.kind == 'tv';
+    offers = null;
+    offersFailed = false;
+    if (loaded.imdb == null) {
+      offersNote = 'TMDB has no IMDb id for this title, so no magnets can be listed.';
+    } else if (series && season == null) {
+      offersNote = 'No episodes are listed for this series.';
+    } else {
+      offersNote = 'Looking for magnets…';
+      notifyListeners();
+      try {
+        final listed = await backend.call('magnets', {
+          'imdb': loaded.imdb,
+          'season': series ? season : null,
+          'episode': series ? episode : null,
+        }) as List;
+        if (request != _listing) return;
+        offers = [for (final o in listed) Offer(o as Json)];
+        offersNote = offers!.isEmpty ? 'No magnets found.' : '';
+      } catch (error) {
+        if (request != _listing) return;
+        offersFailed = true;
+        offersNote = '$error';
+      }
+    }
+    notifyListeners();
+  }
+
+  /// This is the torrent, and the video in it, that the selected title has.
+  bool isChosen(Offer offer) => (magnet?.contains('btih:${offer.hash}') ?? false) && _picks[selected?.key]?['file'] == offer.file;
+
+  /// The link chosen for the selected title.
   String? get magnet => _magnets[selected?.key];
 
   /// There is something to play or download for the selected title.
   bool get hasSource => magnet != null || torrent != null;
 
-  /// Gives the selected title a magnet link and fetches its file list. Returns what was wrong
-  /// with the link, or null.
-  Future<String?> attachMagnet(String link) async {
+  /// Gives the selected title one of its listed magnets and fetches the torrent's file list.
+  Future<void> choose(Offer offer) async {
     final item = selected;
-    if (item == null || busy) return null;
-    final text = link.trim();
-    if (!text.startsWith('magnet:?')) return 'That is not a magnet link.';
-    _magnets[item.key] = text;
+    if (item == null || busy || isChosen(offer)) return;
+    if (selectedIsPlaying) unawaited(player.stop());
+    _magnets[item.key] = offer.magnet;
+    _picks[item.key] = {'file': offer.file, 'season': season, 'episode': episode};
     _torrents.remove(item.key);
     files = null;
     torrent = null;
     _selectedTransfer = null;
     unawaited(_saveSettings());
-    unawaited(_openTorrent());
-    return null;
+    await _openTorrent();
   }
 
   /// Takes the link away from the selected title. Its torrent stays under Downloads.
@@ -503,6 +614,7 @@ class AppModel extends ChangeNotifier {
     final item = selected;
     if (item == null) return;
     _magnets.remove(item.key);
+    _picks.remove(item.key);
     _torrents.remove(item.key);
     files = null;
     torrent = null;
@@ -529,7 +641,7 @@ class AppModel extends ChangeNotifier {
     if (files != null) return files;
     final known = torrent, link = _magnets[item.key];
     if (known == null && link == null) {
-      message = 'Paste a magnet link first.';
+      message = 'Choose a magnet first.';
       notifyListeners();
       return null;
     }
@@ -631,12 +743,15 @@ class AppModel extends ChangeNotifier {
 
   // Playback
 
-  /// Resumes if paused; otherwise starts the title, taking its torrent's largest video.
+  /// Resumes if paused; otherwise starts the title, taking the video its magnet was chosen for,
+  /// or else its torrent's largest.
   Future<void> play() async {
     if (selectedIsPlaying) return player.setPaused(false);
     final opened = await _openTorrent();
     if (opened == null || opened.files.isEmpty) return;
-    await playFile(opened.torrent, opened.files.reduce((a, b) => b.size > a.size ? b : a), item: selected);
+    final wanted = _picks[selected?.key]?['file'];
+    final video = opened.files.where((f) => f.index == wanted).firstOrNull ?? opened.files.reduce((a, b) => b.size > a.size ? b : a);
+    await playFile(opened.torrent, video, item: selected);
   }
 
   Future<void> playFile(int torrent, VideoFile file, {Item? item}) async {

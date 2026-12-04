@@ -74,6 +74,7 @@ pub struct Page {
 
 #[derive(Serialize)]
 pub struct Season {
+    pub number: u64,
     pub name: String,
     pub episodes: u64,
     pub date: String,
@@ -82,6 +83,8 @@ pub struct Season {
 #[derive(Serialize)]
 pub struct Info {
     pub item: Item,
+    /// `tt0133093`, when TMDB knows it.
+    pub imdb: Option<String>,
     pub tagline: String,
     pub overview: String,
     /// Minutes, for a movie.
@@ -219,12 +222,13 @@ fn info(value: &Value, kind: Kind) -> Result<Info> {
     let crew = list(&value["credits"]["crew"]);
     Ok(Info {
         item,
+        imdb: value["external_ids"]["imdb_id"].as_str().filter(|i| !i.is_empty()).map(str::to_owned),
         tagline: text(&value["tagline"]),
         overview: text(&value["overview"]),
         runtime: value["runtime"].as_u64().unwrap_or_default(),
         seasons: list(&value["seasons"])
             .iter()
-            .map(|s| Season { name: text(&s["name"]), episodes: s["episode_count"].as_u64().unwrap_or_default(), date: text(&s["air_date"]) })
+            .map(|s| Season { number: s["season_number"].as_u64().unwrap_or_default(), name: text(&s["name"]), episodes: s["episode_count"].as_u64().unwrap_or_default(), date: text(&s["air_date"]) })
             .collect(),
         episodes: value["number_of_episodes"].as_u64().unwrap_or_default(),
         makers: match kind {
@@ -338,7 +342,7 @@ impl Catalog {
         let short = language.split('-').next().unwrap_or("en");
         let wanted = [
             ("language", language.to_owned()),
-            ("append_to_response", "credits,images".to_owned()),
+            ("append_to_response", "credits,images,external_ids".to_owned()),
             ("include_image_language", format!("{short},en,null")),
         ];
         info(&self.get(key, &format!("{}/{id}", kind.name()), &wanted).await?, kind)
@@ -372,22 +376,23 @@ mod tests {
     #[test]
     fn reads_a_title_page() {
         let film = info(
-            &json!({ "id": 1, "title": "A Film", "runtime": 125, "overview": "About it.", "genres": [{ "id": 18, "name": "Drama" }],
+            &json!({ "id": 1, "title": "A Film", "runtime": 125, "external_ids": { "imdb_id": "tt0000001" }, "overview": "About it.", "genres": [{ "id": 18, "name": "Drama" }],
                      "credits": { "crew": [{ "job": "Director", "name": "D" }, { "job": "Editor", "name": "E" }], "cast": [{ "name": "C" }] },
                      "images": { "backdrops": [{ "file_path": "/b.jpg" }] } }),
             Kind::Movie,
         )
         .unwrap();
-        assert_eq!((film.runtime, film.overview.as_str()), (125, "About it."));
+        assert_eq!((film.runtime, film.overview.as_str(), film.imdb.as_deref()), (125, "About it.", Some("tt0000001")));
         assert_eq!((film.item.genres, film.makers, film.cast), (vec!["Drama".to_owned()], vec!["D".to_owned()], vec!["C".to_owned()]));
         assert_eq!(film.shots, ["https://image.tmdb.org/t/p/w780/b.jpg"]);
         let series = info(
             &json!({ "id": 3, "name": "A Series", "number_of_episodes": 8, "created_by": [{ "name": "M" }],
-                     "seasons": [{ "name": "Season 1", "episode_count": 8, "air_date": "2021-01-01" }] }),
+                     "seasons": [{ "season_number": 1, "name": "Season 1", "episode_count": 8, "air_date": "2021-01-01" }] }),
             Kind::Tv,
         )
         .unwrap();
         assert_eq!((series.episodes, series.seasons.len(), series.seasons[0].episodes), (8, 1, 8));
+        assert_eq!((series.seasons[0].number, series.imdb), (1, None));
         assert_eq!(series.makers, ["M"]);
     }
 

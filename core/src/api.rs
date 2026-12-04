@@ -14,7 +14,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
 use tokio::sync::{Mutex, OnceCell};
 
-use crate::{catalog::Catalog, journal::Journal, secret, settings, torrent};
+use crate::{catalog::Catalog, journal::Journal, magnets::Torrentio, secret, settings, torrent};
 
 #[derive(Deserialize)]
 pub struct Options {
@@ -27,6 +27,7 @@ struct App {
     options: Options,
     engine: OnceCell<torrent::Engine>,
     catalog: Catalog,
+    torrentio: Torrentio,
     /// Saves happen one at a time.
     saving: Mutex<()>,
     journal: Journal,
@@ -81,6 +82,14 @@ struct Wanting {
     kind: String,
     id: u64,
     language: String,
+}
+
+#[derive(Deserialize)]
+struct Title {
+    imdb: String,
+    /// Both are given for a series.
+    season: Option<u64>,
+    episode: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -151,6 +160,10 @@ async fn run(app: &App, command: &str, body: Value) -> Result<Value> {
             let a: Wanting = args(body)?;
             json!(app.catalog.title(&app.key()?, &a.kind, a.id, &a.language).await?)
         }
+        "magnets" => {
+            let a: Title = args(body)?;
+            json!(app.torrentio.find(&a.imdb, a.season.zip(a.episode)).await?)
+        }
         "add_magnet" => json!(app.engine().await?.add_magnet(&args::<Magnet>(body)?.magnet).await?),
         "stream_url" => {
             let a: File = args(body)?;
@@ -202,7 +215,7 @@ async fn handle(
 /// Serves the commands on a loopback port and returns the base address.
 pub async fn serve(options: Options) -> Result<String> {
     let journal = Journal::open(options.data_dir.join("torrents.log"));
-    let app = Arc::new(App { options, engine: OnceCell::new(), catalog: Catalog::default(), saving: Mutex::new(()), journal });
+    let app = Arc::new(App { options, engine: OnceCell::new(), catalog: Catalog::default(), torrentio: Torrentio::default(), saving: Mutex::new(()), journal });
     let token = crate::token()?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}/{token}", listener.local_addr()?);

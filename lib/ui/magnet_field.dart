@@ -4,11 +4,10 @@ import '../theme.dart';
 
 /// A box to paste a magnet link into.
 class MagnetField extends StatefulWidget {
-  const MagnetField(this.add, {this.enabled = true, super.key});
+  const MagnetField(this.add, {super.key});
 
   /// Takes the link; returns what was wrong with it, or null.
   final Future<String?> Function(String link) add;
-  final bool enabled;
 
   @override
   State<MagnetField> createState() => _MagnetFieldState();
@@ -26,7 +25,7 @@ class _MagnetFieldState extends State<MagnetField> {
   }
 
   Future<void> _add() async {
-    if (_adding || !widget.enabled || _link.text.trim().isEmpty) return;
+    if (_adding || _link.text.trim().isEmpty) return;
     setState(() {
       _adding = true;
       _problem = '';
@@ -46,13 +45,13 @@ class _MagnetFieldState extends State<MagnetField> {
           Expanded(
             child: TextField(
               controller: _link,
-              enabled: widget.enabled && !_adding,
+              enabled: !_adding,
               decoration: const InputDecoration(hintText: 'Paste a magnet link'),
               onSubmitted: (_) => _add(),
             ),
           ),
           const SizedBox(width: 8),
-          OutlinedButton(onPressed: widget.enabled && !_adding ? _add : null, child: const Text('Add magnet')),
+          OutlinedButton(onPressed: _adding ? null : _add, child: const Text('Add magnet')),
         ]),
         if (_adding) const Padding(padding: EdgeInsets.only(top: 8), child: Text("Fetching the torrent's contents…", style: TextStyle(color: muted))),
         if (_problem.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 8), child: SelectableText(_problem, style: const TextStyle(color: muted))),

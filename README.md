@@ -35,8 +35,10 @@ Search by name, or pick genres under **My sections** and browse them. The panel 
 selected title. The Watch later button, in the list and in the panel, keeps a title in a list, opened by the
 star in the top bar.
 
-The app finds no torrents. Paste a magnet link for the selected title, in the panel, or on its own under
-**Downloads**. The round button on the picture then plays it. Start, Pause and Stop control the download:
+The panel lists the magnet links there are for the selected movie, or for a series' chosen season and episode,
+best seeded first. They are RuTracker's torrents as [Torrentio](https://torrentio.strem.fun) lists them, asked
+for by the title's IMDb id, which TMDB supplies. Choose one, and the round button on the picture plays it. A
+magnet link of your own can be pasted under **Downloads**. Start, Pause and Stop control the download:
 Start fetches all the torrent's videos, and Stop, pressed twice, removes the torrent and deletes its files.
 Download and share only what you have the right to. Like any torrent client, the app uploads to other peers
 while it downloads, and they can see your address.
@@ -50,6 +52,7 @@ while it downloads, and they can see your address.
 
 - `lib/` interface; `backend.dart` talks to the core, `player.dart` plays
 - `core/src/catalog.rs` search and title pages from The Movie Database
+- `core/src/magnets.rs` the magnet links listed for a title
 - `core/src/torrent.rs` librqbit session and local streaming server
 - `core/src/swarm.rs` tells trackers when a torrent stops, and remembers its peers for the next start
 - `core/src/api.rs` the commands the interface calls, on a private loopback address
@@ -63,6 +66,6 @@ while it downloads, and they can see your address.
 - `%LOCALAPPDATA%\dev.volnastream\torrents.log` what was asked of the torrents, what failed and when each one
   changed state
 - `%APPDATA%\dev.volnastream\settings.json` your sections, recent searches, watch later list and the magnet
-  links you pasted
+  links you chose
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.

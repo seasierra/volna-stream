@@ -7,7 +7,8 @@ import 'package:volna_stream/player.dart';
 import 'package:volna_stream/ui/details.dart';
 import 'package:volna_stream/ui/results.dart';
 
-const link = 'magnet:?xt=urn:btih:0123456789012345678901234567890123456789&dn=Home+video';
+const hash = '0123456789012345678901234567890123456789';
+const link = 'magnet:?xt=urn:btih:$hash&dn=Home+video';
 
 Map<String, dynamic> film(int id, String title, {int votes = 120}) => <String, dynamic>{
       'kind': 'movie', 'id': id, 'title': title, 'original': null, 'date': '2024-03-01',
@@ -22,6 +23,7 @@ class FakeBackend implements Backend {
   /// Bytes of the files selected for download.
   var wanted = 0;
   var keyed = true;
+  var offline = false;
   Object? saved = {
     'recent': ['earlier'],
     'sections': [
@@ -81,8 +83,17 @@ class FakeBackend implements Backend {
           // Listed twice, as overlapping pages can.
           'items': [film(1, 'Sample film'), film(2, 'Unrated film', votes: 0), film(1, 'Sample film')],
         };
+      case 'magnets':
+        if (offline) throw BackendError('Torrentio could not be reached');
+        return <dynamic>[
+          <String, dynamic>{
+            'hash': hash, 'title': 'Home video', 'filename': 'part 1.mp4', 'file': 1,
+            'quality': '1080p', 'seeders': 1, 'size': 100, 'magnet': link,
+          },
+        ];
       case 'title':
         return <String, dynamic>{
+          'imdb': 'tt0000001',
           'item': film(args['id']! as int, 'Sample film'),
           'tagline': '', 'overview': 'What it is about.', 'runtime': 125, 'seasons': <dynamic>[], 'episodes': 0,
           'makers': <dynamic>['Someone'], 'cast': <dynamic>[], 'backdrop': null, 'shots': <dynamic>[],
@@ -97,6 +108,23 @@ class FakeBackend implements Backend {
       default:
         throw BackendError('unexpected $command');
     }
+  }
+}
+
+class SeriesBackend extends FakeBackend {
+  @override
+  Future<dynamic> call(String command, [Map<String, Object?> args = const {}]) async {
+    final answer = await super.call(command, args);
+    if (command != 'title') return answer;
+    return <String, dynamic>{
+      ...answer as Map<String, dynamic>,
+      'imdb': 'tt0000007',
+      'item': <String, dynamic>{...film(7, 'A series'), 'kind': 'tv'},
+      'seasons': <dynamic>[
+        <String, dynamic>{'number': 0, 'name': 'Specials', 'episodes': 2, 'date': ''},
+        <String, dynamic>{'number': 1, 'name': 'Season 1', 'episodes': 8, 'date': ''},
+      ],
+    };
   }
 }
 
@@ -140,7 +168,32 @@ void main() {
     model.dispose();
   });
 
-  testWidgets('searches, gives a title a magnet link and opens downloads', (tester) async {
+  test('lists magnets by episode, and says when it cannot', () async {
+    final backend = SeriesBackend();
+    final model = AppModel(backend: backend, player: PlayerModel());
+    await model.select(Item(<String, dynamic>{...film(7, 'A series'), 'kind': 'tv'}));
+    await Future<void>.delayed(Duration.zero);
+    expect((model.season, model.episode), (1, 1), reason: 'specials are not where a series starts');
+    expect(backend.sent['magnets'], {'imdb': 'tt0000007', 'season': 1, 'episode': 1});
+    model.chooseEpisode(3);
+    await Future<void>.delayed(Duration.zero);
+    expect(backend.sent['magnets'], {'imdb': 'tt0000007', 'season': 1, 'episode': 3});
+    await model.choose(model.offers!.single);
+    expect(model.isChosen(model.offers!.single), true);
+
+    // Opened again, the series is at the chosen episode.
+    model.closeDetails();
+    await model.select(Item(<String, dynamic>{...film(7, 'A series'), 'kind': 'tv'}));
+    await Future<void>.delayed(Duration.zero);
+    expect((model.season, model.episode), (1, 3));
+
+    backend.offline = true;
+    await model.findOffers();
+    expect((model.offers, model.offersFailed, model.offersNote), (null, true, 'Torrentio could not be reached'));
+    model.dispose();
+  });
+
+  testWidgets('searches, gives a title a listed magnet and opens downloads', (tester) async {
     // Tall enough for the whole panel to be built.
     tester.view.physicalSize = const Size(900, 1400);
     tester.view.devicePixelRatio = 1;
@@ -191,20 +244,20 @@ void main() {
     expect(find.textContaining('Nothing saved yet'), findsOneWidget);
     await press(find.byTooltip('Watch later'));
 
-    final box = inPanel(find.byType(TextField));
-    await tester.ensureVisible(box);
-    await tester.enterText(box, 'https://example.test/file.torrent');
-    await press(inPanel(find.text('Add magnet')));
-    expect(inPanel(find.text('That is not a magnet link.')), findsOneWidget);
+    expect(backend.sent['magnets'], {'imdb': 'tt0000001', 'season': null, 'episode': null});
+    expect(inPanel(find.byType(TextField)), findsNothing);
+    expect(inPanel(find.text('1080p · 1 seeder · 100 B')), findsOneWidget);
     expect(backend.calls, isNot(contains('add_magnet')));
 
-    await tester.enterText(box, link);
-    await press(inPanel(find.text('Add magnet')));
+    await press(inPanel(find.text('Home video')));
     expect(backend.sent['add_magnet'], {'magnet': link});
-    expect(inPanel(find.text('Home video')), findsOneWidget);
+    expect(inPanel(find.text('Remove magnet')), findsOneWidget);
     expect(find.byTooltip('Watch', skipOffstage: false), findsOneWidget);
     expect((backend.saved! as Map)['magnets'], {'movie:1': link});
     expect((backend.saved! as Map)['torrents'], {'movie:1': 'abc'});
+    expect((backend.saved! as Map)['picks'], {
+      'movie:1': {'file': 1, 'season': null, 'episode': 1},
+    });
     expect(backend.calls, isNot(contains('download')), reason: 'nothing downloads until asked');
 
     await press(find.text('Start'));

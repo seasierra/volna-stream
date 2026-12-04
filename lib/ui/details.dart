@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 import '../model.dart';
 import '../theme.dart';
 import 'downloads.dart';
-import 'magnet_field.dart';
+import 'magnet_list.dart';
 import 'title_parts.dart';
 import 'video.dart';
 
@@ -98,11 +98,9 @@ class _DetailsState extends State<Details> {
         ),
       );
 
-  /// The magnet link given to this title, or the box to paste one into.
-  Widget _source() {
+  /// The magnet link this title has.
+  Widget _source(String attached) {
     final model = widget.model;
-    final attached = model.magnet;
-    if (attached == null) return MagnetField(model.attachMagnet, enabled: !model.busy);
     return Row(children: [
       const Icon(Icons.link_rounded, size: 18, color: muted),
       const SizedBox(width: 8),
@@ -194,7 +192,7 @@ class _DetailsState extends State<Details> {
           ]),
         ),
         const SizedBox(height: 10),
-        _source(),
+        if (model.magnet != null) _source(model.magnet!),
         if (here)
           Align(
             alignment: Alignment.centerLeft,
@@ -221,6 +219,8 @@ class _DetailsState extends State<Details> {
         ],
         if (model.note.isNotEmpty)
           Padding(padding: const EdgeInsets.only(top: 12), child: SelectableText(model.note, style: const TextStyle(color: muted))),
+        const SizedBox(height: 12),
+        MagnetList(model, key: ValueKey('${item.key} ${model.season} ${model.episode}')),
         if (info != null) ..._about(info),
         const SizedBox(height: 15),
         GridView.count(
