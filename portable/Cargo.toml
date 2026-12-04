@@ -1,0 +1,28 @@
+[package]
+name = "volna_portable"
+version = "0.1.0"
+edition = "2021"
+build = "build.rs"
+
+[[bin]]
+name = "VolnaStream"
+path = "src/main.rs"
+
+[dependencies]
+tar = "0.4"
+zstd = "0.13"
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+tar = "0.4"
+winresource = "0.1"
+zstd = "0.13"
+
+# The build script compresses the whole app, which is very slow unoptimized.
+[profile.release.build-override]
+opt-level = 3
+
+[profile.release]
+strip = true
+
+[workspace]
